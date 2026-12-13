@@ -149,6 +149,17 @@ def extract_modality(description: str) -> Optional[str]:
     return None or heuristic_modality(description)
 
 
+def _term_matches(term: str, desc: str) -> bool:
+    """
+    Short terms must be whole words, otherwise "pe" matches "pelvis" and "le"
+    matches "left". Underscores count as separators ("hip_spine").
+    Longer terms are stems ("cerebr"), so they match anywhere.
+    """
+    if len(term) <= 3:
+        return re.search(rf"(?<![a-z]){re.escape(term)}s?(?![a-z])", desc) is not None
+    return term in desc
+
+
 @lru_cache(maxsize=4096)
 def extract_anatomy(description: str) -> Optional[set]:
     desc = description.lower()
@@ -156,7 +167,7 @@ def extract_anatomy(description: str) -> Optional[set]:
     matches = set()
 
     for term in sorted(_ANATOMY_FLAT.keys(), key=len, reverse=True):
-        if term in desc:
+        if _term_matches(term, desc):
             matches.update(_ANATOMY_FLAT[term])
 
     return matches if matches else None

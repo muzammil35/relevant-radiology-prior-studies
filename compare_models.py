@@ -6,7 +6,7 @@ For each outer fold, everything that is learned (hyperparameters, threshold,
 weights) uses the training part only. The fold's test part is used once, to
 score. Reports mean ± sample std over the folds.
 
-    python compare_models.py --data public_eval.json
+    python compare_models.py --data relevant_priors_public.json
 """
 
 import argparse

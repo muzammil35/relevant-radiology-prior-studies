@@ -51,16 +51,26 @@ class TestModalityExtraction:
 
 class TestAnatomyExtraction:
     def test_brain(self):
-        assert extract_anatomy("MRI BRAIN STROKE LIMITED WITHOUT CONTRAST") == "brain"
+        assert extract_anatomy("MRI BRAIN STROKE LIMITED WITHOUT CONTRAST") == {"brain"}
 
     def test_chest(self):
-        assert extract_anatomy("CT CHEST WITH CONTRAST") == "chest"
+        assert extract_anatomy("CT CHEST WITH CONTRAST") == {"chest"}
 
     def test_lumbar(self):
-        assert extract_anatomy("MRI LUMBAR SPINE WITHOUT CONTRAST") == "spine_l"
+        assert extract_anatomy("MRI LUMBAR SPINE WITHOUT CONTRAST") == {"spine_l"}
 
     def test_abdomen(self):
-        assert extract_anatomy("CT ABDOMEN AND PELVIS") == "abdomen"
+        assert extract_anatomy("CT ABDOMEN AND PELVIS") == {"abdomen", "pelvis"}
+
+    def test_short_terms_match_whole_words_only(self):
+        assert extract_anatomy("US BREAST LEFT, LIMITED") == {"breast"}
+        assert extract_anatomy("MR CARDIAC WO/W CONTRST") == {"chest"}
+        assert extract_anatomy("US VENOUS LE BILATERAL") == {"lower_ext"}
+        assert extract_anatomy("XR TOES LEFT") == {"lower_ext"}
+        assert extract_anatomy("BONE DENSITY (HIP_SPINE)") == {"lower_ext", "pelvis"}
+
+    def test_no_match_returns_none(self):
+        assert extract_anatomy("UNKNOWN STUDY TYPE") is None
 
 
 class TestScoring:

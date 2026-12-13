@@ -75,7 +75,7 @@ Other design choices:
 - Cannot recover from feature extraction errors
 - Linear model cannot capture feature interactions
 - Redundant features reduce efficiency
-- Recall and the chosen threshold vary noticeably across folds
+- Recall varies noticeably across folds
 
 ### Takeaway
 
@@ -195,9 +195,9 @@ Mean ± standard deviation over 5 folds. All three models are scored on the same
 
 | Model               | Recall        | F1            | Precision     | Accuracy      |
 |---------------------|---------------|---------------|---------------|---------------|
-| Rule-Based          | 0.653 ± 0.087 | 0.583 ± 0.062 | 0.533 ± 0.066 | 0.787 ± 0.039 |
-| Logistic Regression | 0.673 ± 0.095 | 0.645 ± 0.065 | 0.636 ± 0.104 | 0.832 ± 0.027 |
-| XGBoost             | 0.740 ± 0.035 | 0.737 ± 0.044 | 0.735 ± 0.060 | 0.879 ± 0.023 |
+| Rule-Based          | 0.630 ± 0.093 | 0.630 ± 0.064 | 0.635 ± 0.053 | 0.828 ± 0.047 |
+| Logistic Regression | 0.655 ± 0.075 | 0.720 ± 0.061 | 0.811 ± 0.090 | 0.884 ± 0.026 |
+| XGBoost             | 0.759 ± 0.034 | 0.785 ± 0.038 | 0.816 ± 0.075 | 0.905 ± 0.016 |
 
 **Why recall matters more than F1 here:** a missed relevant prior is invisible to the radiologist and can change the read, while an irrelevant one costs only a few seconds to dismiss; F1 weighs the two errors equally.
 
@@ -207,7 +207,7 @@ Mean ± standard deviation over 5 folds. All three models are scored on the same
 - **Thresholds come from out-of-fold predictions.** Within each fold's training data, a 3-fold inner `GroupKFold` gives every row a probability from a model that never saw that patient. The threshold that maximizes F1 on those probabilities is then applied to the test fold. The rule-based model learns nothing and keeps its fixed 0.5 threshold.
 - **XGBoost is tuned inside each fold**, so the test fold does not influence its hyperparameters.
 
-Reproduce with `OMP_NUM_THREADS=1 python compare_models.py --data public_eval.json`. Per-fold results are in `results/cv_results.json`.
+Reproduce with `OMP_NUM_THREADS=1 python compare_models.py --data relevant_priors_public.json`. Per-fold results are in `results/cv_results.json`.
 
 ---
 
@@ -217,23 +217,23 @@ Counts are summed over the five test folds, so each labeled pair is counted once
 
 #### Rule-Based
 
-TP=4267 TN=17453 FP=3594 FN=2300
+TP=4102 TN=18759 FP=2288 FN=2465
 
-- Lowest precision: nearly half of the priors it flags are not relevant
-- Misses about a third of relevant priors
+- Lowest precision: over a third of the priors it flags are not relevant
+- Also misses over a third of relevant priors, with the least consistent recall (0.48 to 0.70 across folds)
 
 #### Logistic Regression
 
-TP=4343 TN=18635 FP=2412 FN=2224
+TP=4279 TN=20137 FP=910 FN=2288
 
-- Fewer false positives than the rules, with similar recall
-- Least consistent recall: 0.53 to 0.78 across folds
+- Far fewer false positives than the rules, with similar recall
+- Precision close to XGBoost, but misses about a third of relevant priors
 
 #### XGBoost
 
-TP=4903 TN=19358 FP=1689 FN=1664
+TP=4970 TN=20015 FP=1032 FN=1597
 
-- Highest F1 in all five folds, and highest recall in four of five
+- Highest recall and F1 in all five folds
 - Most consistent recall across folds
 - Still misses about a quarter of relevant priors
 
@@ -243,19 +243,19 @@ TP=4903 TN=19358 FP=1689 FN=1664
 
 1. **Tradeoff Patterns**
    - Rule-based → noisy, with no recall advantage to show for it
-   - Logistic regression → better precision, similar recall
-   - XGBoost → best mean recall and precision
+   - Logistic regression → much better precision, similar recall
+   - XGBoost → similar precision to logistic regression, clearly better recall
 
 2. **False Positives**
-   - Logistic regression reduces FP compared with the rules
-   - XGBoost reduces FP further while also improving recall
+   - Logistic regression more than halves FP compared with the rules
+   - XGBoost keeps FP at a similar level while finding more relevant priors
 
 3. **Accuracy is misleading**
    - Inflated due to class imbalance
    - Recall and F1 are more meaningful, and recall matters most
 
 4. **Best Overall Model**
-   - XGBoost has the best mean on every metric
+   - XGBoost, because it leads on recall and F1 in every fold
 
 ---
 
