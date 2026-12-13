@@ -4,8 +4,8 @@ import numpy as np
 from typing import List, Optional, Dict, Any
 from src.models import Case
 from src.clinical_bert import ClinicalBERTEncoder, CaseEncoder
-from sklearn.model_selection import GroupKFold
-from sklearn.metrics import accuracy_score, f1_score
+from src.cv import group_key, holdout_split, out_of_fold_probs, outer_folds
+from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 import optuna
 import joblib
 
@@ -26,7 +26,7 @@ def _cfg(config, *path, default=None):
 # =========================================================
 # FEATURE BUILDING (UNCHANGED)
 # =========================================================
-def build_train_and_test_set(cases: List[Case], truth_dict):
+def build_train_and_test_set(cases: List[Case], truth_dict, config=None):
     X, y, ids, groups = [], [], [], []
 
     encoder = ClinicalBERTEncoder("emilyalsentzer/Bio_ClinicalBERT")
@@ -98,7 +98,7 @@ def build_train_and_test_set(cases: List[Case], truth_dict):
             X.append(features)
             y.append(label)
             ids.append(key)
-            groups.append(case_id)
+            groups.append(group_key(case, config))
 
     print("Total candidate pairs:", sum(len(c.prior_studies) for c in cases))
     print("Labeled pairs:", len(X))
@@ -156,19 +156,19 @@ def objective(trial, X, y, groups, config=None):
         "eval_metric": model_cfg.get("eval_metric", "logloss"),
         "random_state": model_cfg.get("random_state", 42),
     }
+    # study.best_params holds only the suggested values; keep the full set
+    trial.set_user_attr("params", params)
 
     n_splits = _cfg(config, "cv", "n_splits", default=3)
-    gkf = GroupKFold(n_splits=n_splits)
 
     scores = []
 
-    for train_idx, val_idx in gkf.split(X, y, groups):
+    for train_idx, val_idx in outer_folds(groups, n_splits):
         model = XGBClassifier(**params)
         model.fit(X[train_idx], y[train_idx], verbose=False)
 
         probs = model.predict_proba(X[val_idx])[:, 1]
 
-        from sklearn.metrics import roc_auc_score
         scores.append(roc_auc_score(y[val_idx], probs))
 
     return float(np.mean(scores))
@@ -182,7 +182,12 @@ def tune_xgboost(X, y, groups, config=None):
     n_trials = _cfg(config, "optuna", "n_trials", default=50)
     direction = _cfg(config, "optuna", "direction", default="maximize")
 
-    study = optuna.create_study(direction=direction)
+    seed = _cfg(config, "model", "random_state", default=42)
+
+    study = optuna.create_study(
+        direction=direction,
+        sampler=optuna.samplers.TPESampler(seed=seed),
+    )
 
     study.optimize(
         lambda t: objective(t, X, y, groups, config),
@@ -190,7 +195,7 @@ def tune_xgboost(X, y, groups, config=None):
     )
 
     print("\nBEST PARAMS:", study.best_params)
-    return study
+    return study.best_trial.user_attrs["params"]
 
 
 # =========================================================
@@ -224,85 +229,27 @@ def find_best_threshold(y_true, probs, config=None):
 
 
 # =========================================================
-# CROSS VALIDATION
+# FIT: TUNE + OUT-OF-FOLD THRESHOLD + REFIT
 # =========================================================
-def cross_validate_xgboost(X, y, groups, params, config=None):
+def fit_xgboost(X, y, groups, config=None):
+    """
+    Uses only the rows it is given, so callers must pass training rows only.
 
-    n_splits = _cfg(config, "cv", "n_splits", default=5)
-    gkf = GroupKFold(n_splits=n_splits)
+    Returns (model, threshold, params). The threshold is chosen on out-of-fold
+    probabilities, then the model is refit on all the given rows.
+    """
+    params = tune_xgboost(X, y, groups, config)
+    n_splits = _cfg(config, "cv", "n_splits", default=3)
 
-    scores = []
+    oof_probs = out_of_fold_probs(
+        lambda: XGBClassifier(**params), X, y, groups, n_splits
+    )
+    threshold, _ = find_best_threshold(y, oof_probs, config)
 
-    for fold, (train_idx, val_idx) in enumerate(gkf.split(X, y, groups)):
+    model = XGBClassifier(**params)
+    model.fit(X, y, verbose=False)
 
-        model = XGBClassifier(**params)
-        model.fit(X[train_idx], y[train_idx], verbose=False)
-
-        train_probs = model.predict_proba(X[train_idx])[:, 1]
-        val_probs = model.predict_proba(X[val_idx])[:, 1]
-
-        threshold, _ = find_best_threshold(y[train_idx], train_probs, config)
-
-        val_preds = (val_probs >= threshold).astype(int)
-        f1 = f1_score(y[val_idx], val_preds)
-
-        scores.append(f1)
-        print(f"Fold {fold}: F1={f1:.4f}, threshold={threshold:.3f}")
-
-    return {
-        "f1_mean": np.mean(scores),
-        "f1_std": np.std(scores),
-    }, scores
-
-
-# =========================================================
-# FINAL TRAINING
-# =========================================================
-def train_xgboost(X, y, ids, groups, best_params, config=None):
-
-    gkf = GroupKFold(n_splits=5)
-    train_idx, test_idx = next(gkf.split(X, y, groups))
-
-    X_train, X_test = X[train_idx], X[test_idx]
-    y_train, y_test = y[train_idx], y[test_idx]
-
-    model = XGBClassifier(**best_params)
-    model.fit(X_train, y_train, verbose=False)
-
-    train_probs = model.predict_proba(X_train)[:, 1]
-    best_threshold, best_f1 = find_best_threshold(y_train, train_probs, config)
-
-    save_model(model, best_threshold)
-
-    print(f"Best threshold (train): {best_threshold:.3f}, F1={best_f1:.4f}")
-
-    test_probs = model.predict_proba(X_test)[:, 1]
-    test_preds = (test_probs >= best_threshold).astype(int)
-
-    acc = accuracy_score(y_test, test_preds)
-
-    print("\nFINAL TEST ACCURACY:", acc)
-
-    test_predictions = [
-        {
-            "case_id": cid,
-            "study_id": sid,
-            "predicted_is_relevant": bool(pred),
-            "probability": float(prob),
-        }
-        for (cid, sid), pred, prob in zip(
-            [ids[i] for i in test_idx],
-            test_preds,
-            test_probs
-        )
-    ]
-
-    return {
-        "model": model,
-        "threshold": best_threshold,
-        "test_accuracy": acc,
-        "test_predictions": test_predictions,
-    }
+    return model, threshold, params
 
 
 # =========================================================
@@ -310,31 +257,35 @@ def train_xgboost(X, y, ids, groups, best_params, config=None):
 # =========================================================
 def run_full_pipeline(cases, truth_dict, config: Optional[Dict[str, Any]] = None):
 
-    X, y, ids, groups = build_train_and_test_set(cases, truth_dict)
+    X, y, ids, groups = build_train_and_test_set(cases, truth_dict, config)
 
-    study = tune_xgboost(X, y, groups, config=config)
+    train_idx, test_idx = holdout_split(groups)
 
-    best_params = dict(study.best_params)
-
-    print("\nRunning cross-validation with best params...")
-    cv_summary, _ = cross_validate_xgboost(
-        X, y, groups,
-        params=best_params,
-        config=config
+    model, threshold, params = fit_xgboost(
+        X[train_idx], y[train_idx], groups[train_idx], config
     )
+    save_model(model, threshold)
 
-    print("\nTraining final model...")
-    output = train_xgboost(
-        X, y, ids, groups,
-        best_params,
-        config=config
-    )
+    print(f"Best threshold (out-of-fold): {threshold:.3f}")
+
+    test_probs = model.predict_proba(X[test_idx])[:, 1]
+    test_preds = test_probs >= threshold
+
+    test_predictions = [
+        {
+            "case_id": ids[i][0],
+            "study_id": ids[i][1],
+            "predicted_is_relevant": bool(pred),
+            "probability": float(prob),
+        }
+        for i, pred, prob in zip(test_idx, test_preds, test_probs)
+    ]
 
     return {
-        "model_output": output,
-        "cv_summary": cv_summary,
-        "best_params": best_params,
-        "threshold": output["threshold"],
+        "model": model,
+        "threshold": threshold,
+        "best_params": params,
+        "test_predictions": test_predictions,
     }
 
 

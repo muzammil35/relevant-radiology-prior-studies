@@ -60,15 +60,14 @@ A logistic regression model was trained on features derived from the rule-based 
 - Binary indicators (exact matches, incompatibility flags)
 
 Other design choices:
-- Group-aware splitting (by case)
-- Threshold tuning (F1 or recall optimization)
+- Group-aware splitting (by patient)
+- Threshold tuned for F1 on out-of-fold predictions
 
 ### What Worked
 
 - Learned better weighting of features
 - Improved calibration vs fixed rules
 - Threshold tuning enabled control over precision vs recall
-- Stable across splits
 
 ### What Failed
 
@@ -76,6 +75,7 @@ Other design choices:
 - Cannot recover from feature extraction errors
 - Linear model cannot capture feature interactions
 - Redundant features reduce efficiency
+- Recall and the chosen threshold vary noticeably across folds
 
 ### Takeaway
 
@@ -104,9 +104,9 @@ A gradient boosting model was trained using a richer feature set:
 
 #### Training Strategy
 
-- GroupKFold cross-validation
-- Optuna hyperparameter tuning
-- Post-training threshold optimization
+- GroupKFold cross-validation, grouped by patient
+- Optuna hyperparameter tuning on training folds only
+- Threshold chosen on out-of-fold predictions
 
 ---
 
@@ -115,7 +115,6 @@ A gradient boosting model was trained using a richer feature set:
 - Captured semantic similarity beyond keyword matching
 - Modeled nonlinear interactions
 - Combined embeddings + heuristics effectively
-- Hyperparameter tuning improved performance
 
 ---
 
@@ -123,7 +122,6 @@ A gradient boosting model was trained using a richer feature set:
 
 - Higher computational cost
 - Risk of overfitting
-- Threshold instability
 - Reduced interpretability
 
 ---
@@ -193,85 +191,71 @@ In this task:
 
 ### Summary Table
 
-| Model                | Accuracy | Precision | Recall | F1     | Base Rate |
-|---------------------|----------|----------|--------|--------|-----------|
-| Rule-Based          | 0.7985   | 0.4941   | 0.6598 | 0.5651 | 0.1984    |
-| Logistic Regression | 0.8857   | 0.7697   | 0.6047 | 0.6773 | 0.1984    |
-| XGBoost             | 0.8778   | 0.7932   | 0.6662 | 0.7242 | 0.2408    |
+Mean ± standard deviation over 5 folds. All three models are scored on the same `GroupKFold` folds, grouped by patient (27,614 labeled pairs, 249 patients, 23.8% relevant).
+
+| Model               | Recall        | F1            | Precision     | Accuracy      |
+|---------------------|---------------|---------------|---------------|---------------|
+| Rule-Based          | 0.653 ± 0.087 | 0.583 ± 0.062 | 0.533 ± 0.066 | 0.787 ± 0.039 |
+| Logistic Regression | 0.673 ± 0.095 | 0.645 ± 0.065 | 0.636 ± 0.104 | 0.832 ± 0.027 |
+| XGBoost             | 0.740 ± 0.035 | 0.737 ± 0.044 | 0.735 ± 0.060 | 0.879 ± 0.023 |
+
+**Why recall matters more than F1 here:** a missed relevant prior is invisible to the radiologist and can change the read, while an irrelevant one costs only a few seconds to dismiss; F1 weighs the two errors equally.
+
+### Evaluation Protocol
+
+- **Grouped by patient, not case.** Most prior studies appear in several cases of the same patient, so case-level folds would put near-duplicate pairs in both train and test.
+- **Thresholds come from out-of-fold predictions.** Within each fold's training data, a 3-fold inner `GroupKFold` gives every row a probability from a model that never saw that patient. The threshold that maximizes F1 on those probabilities is then applied to the test fold. The rule-based model learns nothing and keeps its fixed 0.5 threshold.
+- **XGBoost is tuned inside each fold**, so the test fold does not influence its hyperparameters.
+
+Reproduce with `OMP_NUM_THREADS=1 python compare_models.py --data public_eval.json`. Per-fold results are in `results/cv_results.json`.
 
 ---
 
 ### Detailed Results
 
+Counts are summed over the five test folds, so each labeled pair is counted once.
+
 #### Rule-Based
 
-Accuracy : 0.7985
-Precision: 0.4941
-Recall : 0.6598
-F1 : 0.5651
+TP=4267 TN=17453 FP=3594 FN=2300
 
-TP=671 TN=3423 FP=687 FN=346
-
-**Interpretation:**
-
-- High recall but very low precision
-- Large number of false positives
-- Overly permissive matching behavior
-
----
+- Lowest precision: nearly half of the priors it flags are not relevant
+- Misses about a third of relevant priors
 
 #### Logistic Regression
 
-Accuracy : 0.8857
-Precision: 0.7697
-Recall : 0.6047
-F1 : 0.6773
+TP=4343 TN=18635 FP=2412 FN=2224
 
-TP=615 TN=3926 FP=184 FN=402
-
-**Interpretation:**
-
-- Much higher precision than rule-based
-- Significant reduction in false positives
-- More conservative, misses some relevant priors
-
----
+- Fewer false positives than the rules, with similar recall
+- Least consistent recall: 0.53 to 0.78 across folds
 
 #### XGBoost
 
-Accuracy : 0.8778
-Precision: 0.7932
-Recall : 0.6662
-F1 : 0.7242
+TP=4903 TN=19358 FP=1689 FN=1664
 
-TP=886 TN=3962 FP=231 FN=444
-
-
-**Interpretation:**
-
-- Best overall F1 score
-- Strong balance between precision and recall
-- Benefits from nonlinear modeling and embeddings
+- Highest F1 in all five folds, and highest recall in four of five
+- Most consistent recall across folds
+- Still misses about a quarter of relevant priors
 
 ---
 
 ## 9. Key Comparative Insights
 
 1. **Tradeoff Patterns**
-   - Rule-based → recall-heavy, noisy
-   - Logistic regression → precision-heavy, conservative
-   - XGBoost → best balance
+   - Rule-based → noisy, with no recall advantage to show for it
+   - Logistic regression → better precision, similar recall
+   - XGBoost → best mean recall and precision
 
 2. **False Positives**
-   - Logistic regression dramatically reduces FP
-   - XGBoost slightly increases FP but improves recall
+   - Logistic regression reduces FP compared with the rules
+   - XGBoost reduces FP further while also improving recall
 
 3. **Accuracy is misleading**
    - Inflated due to class imbalance
-   - F1 and recall are more meaningful
+   - Recall and F1 are more meaningful, and recall matters most
 
 4. **Best Overall Model**
-   - XGBoost achieves strongest balance of metrics
+   - XGBoost has the best mean on every metric
 
 ---
 
@@ -299,7 +283,7 @@ A single evaluation script handles the full pipeline:
 - Training and inference  
 - Metric computation  
 
-This ensures that all models are evaluated under identical conditions.
+`eval.py` scores one model on a single held-out split. `compare_models.py` scores all three on the same five folds and produces the results table. Both take their splits from `src/cv.py`, so all models are evaluated on the same patients.
 
 ### Key Design Components
 
@@ -356,7 +340,7 @@ From both modeling and evaluation, several important patterns emerge:
 - Anatomy is the dominant signal — errors here are rarely recoverable downstream  
 - Recency is conditional — it matters primarily when anatomy is already relevant  
 - Embeddings reduce brittleness by capturing semantic similarity beyond keywords  
-- Rule-based methods remain strong baselines, especially for recall-heavy scenarios  
+- Rule-based scoring is a useful, interpretable baseline, but learned models beat it on precision without losing recall  
 - Threshold tuning is critical — small changes significantly impact precision-recall tradeoffs  
 - Evaluation design matters as much as modeling — poor splitting or inconsistent metrics can invalidate results  
 

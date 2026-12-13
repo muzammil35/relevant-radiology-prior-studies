@@ -2,8 +2,9 @@ from src.classifier import score_prior
 import numpy as np
 
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import GroupShuffleSplit
 from sklearn.metrics import f1_score, recall_score, precision_score
+
+from src.cv import group_key, holdout_split, out_of_fold_probs
 
 
 # =========================================================
@@ -42,7 +43,7 @@ def build_train_and_test_set(cases, truth_dict, config):
             X.append(features)
             y.append(label)
             ids.append(key)
-            groups.append(case_id)
+            groups.append(group_key(case, config))
 
     print("Total candidate pairs:", sum(len(c.prior_studies) for c in cases))
     print("Labeled pairs:", len(X))
@@ -118,6 +119,30 @@ def build_logreg_model(config):
 
 
 # =========================================================
+# FIT: OUT-OF-FOLD THRESHOLD + REFIT
+# =========================================================
+
+def fit_logreg(X, y, groups, config):
+    """
+    Uses only the rows it is given, so callers must pass training rows only.
+
+    Returns (model, threshold, oof_metrics). The threshold is chosen on
+    out-of-fold probabilities, then the model is refit on all the given rows.
+    """
+    n_splits = config["cv"].get("n_splits", 3)
+
+    oof_probs = out_of_fold_probs(
+        lambda: build_logreg_model(config), X, y, groups, n_splits
+    )
+    threshold, oof_metrics = find_best_threshold(y, oof_probs, config)
+
+    model = build_logreg_model(config)
+    model.fit(X, y)
+
+    return model, threshold, oof_metrics
+
+
+# =========================================================
 # PIPELINE
 # =========================================================
 
@@ -131,48 +156,23 @@ def run_logregression_pipeline(cases, truth_dict, config):
     # --------------------------
     # Group split
     # --------------------------
-    split_cfg = config["cv"]
+    X, y, groups = np.array(X), np.array(y), np.array(groups)
+    train_idx, test_idx = holdout_split(groups)
 
-    gss = GroupShuffleSplit(
-        test_size=0.2,
-        random_state=split_cfg.get("random_state", 42)
+    ids_test = [ids[i] for i in test_idx]
+    y_test = y[test_idx].tolist()
+
+    # --------------------------
+    # Train model + pick threshold (training rows only)
+    # --------------------------
+    model, best_threshold, oof_metrics = fit_logreg(
+        X[train_idx], y[train_idx], groups[train_idx], config
     )
 
-    train_idx, test_idx = next(gss.split(X, y, groups=groups))
+    print(f"Best threshold (out-of-fold): {best_threshold:.3f}")
+    print(f"Out-of-fold metrics: {oof_metrics}")
 
-    def idx_subset(arr, idx):
-        return [arr[i] for i in idx]
-
-    X_train = idx_subset(X, train_idx)
-    X_test = idx_subset(X, test_idx)
-
-    y_train = idx_subset(y, train_idx)
-    y_test = idx_subset(y, test_idx)
-
-    ids_test = idx_subset(ids, test_idx)
-
-    # --------------------------
-    # Train model (CONFIG DRIVEN)
-    # --------------------------
-    model = build_logreg_model(config)
-    model.fit(X_train, y_train)
-
-    # --------------------------
-    # Predict probabilities
-    # --------------------------
-    y_test_prob = model.predict_proba(X_test)[:, 1]
-
-    # --------------------------
-    # Threshold tuning
-    # --------------------------
-    best_threshold, best_metrics = find_best_threshold(
-        y_test,
-        y_test_prob,
-        config
-    )
-
-    print(f"Best threshold: {best_threshold:.3f}")
-    print(f"Metrics: {best_metrics}")
+    y_test_prob = model.predict_proba(X[test_idx])[:, 1]
 
     # --------------------------
     # Predictions helper
@@ -217,7 +217,7 @@ def run_logregression_pipeline(cases, truth_dict, config):
     return {
         "model": model,
         "threshold": best_threshold,
-        "metrics": best_metrics,
+        "metrics": oof_metrics,
         "test_predictions": test_predictions,
         "full_predictions": full_predictions,
         "test_truth": list(zip(ids_test, y_test)),

@@ -40,9 +40,8 @@ threshold:
 # CROSS VALIDATION / SPLIT
 # =========================================================
 cv:
-  test_size: 0.2
-  random_state: 42
-  group: case_id
+  n_splits: 3        # inner folds used to pick the threshold
+  group: patient_id
 
 
 # =========================================================

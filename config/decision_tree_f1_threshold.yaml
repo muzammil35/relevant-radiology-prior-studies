@@ -48,8 +48,8 @@ threshold:
 
 
 cv:
-  n_splits: 3
-  group: case_id
+  n_splits: 3        # inner folds for tuning and picking the threshold
+  group: patient_id
 
 
 optuna:

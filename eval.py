@@ -67,13 +67,7 @@ def run_xgboost(data: dict, config: dict):
         for c in data["cases"]
     ]
 
-    output_bundle = run_full_pipeline(
-        cases,
-        truth_dict,
-    )
-    output = output_bundle["model_output"]
-
-    return output
+    return run_full_pipeline(cases, truth_dict, config=config)
 
 
 # -----------------------------

@@ -336,7 +336,7 @@ class RelevanceClassifier:
 
         return predictions
     
-from sklearn.model_selection import GroupShuffleSplit
+from .cv import group_key, holdout_split
 
 
     
@@ -363,12 +363,7 @@ def run_rules_based_pipeline(cases, truth_dict=None, config=None, classifier=Non
     if truth_dict is not None and config is not None:
         X, y, ids, groups = build_train_test_set(cases, truth_dict, config)
 
-        gss = GroupShuffleSplit(
-            test_size=0.2,
-            random_state=config["cv"].get("random_state", 42)
-        )
-
-        train_idx, test_idx = next(gss.split(X, y, groups=groups))
+        _, test_idx = holdout_split(groups)
 
         test_ids = [ids[i] for i in test_idx]
         y_test = [y[i] for i in test_idx]
@@ -412,7 +407,7 @@ def build_train_test_set(
         X: list of feature placeholders (not used in rule-based model)
         y: list of labels
         ids: list of (case_id, study_id)
-        groups: list of case_id (for GroupShuffleSplit)
+        groups: list of group keys (patient_id by default)
     """
 
     X = []
@@ -437,7 +432,7 @@ def build_train_test_set(
             })
 
             ids.append(key)
-            groups.append(case_id)
+            groups.append(group_key(case, config))
 
             if truth_dict is not None:
                 y.append(bool(truth_dict[key]))

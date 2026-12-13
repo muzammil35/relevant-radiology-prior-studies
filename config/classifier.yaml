@@ -5,4 +5,4 @@ experiment:
 threshold: 0.5
 
 cv:
-  random_state: 42
+  group: patient_id

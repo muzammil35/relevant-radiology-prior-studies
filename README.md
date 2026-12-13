@@ -45,7 +45,14 @@ curl -X POST http://localhost:8000/predict \
 
 ```bash
 # Download public_eval.json from the challenge page, then:
-python eval.py --data public_eval.json --config config/<config file with tunable params>
+# Compare all three models on the same 5 patient-grouped folds (WRITEUP results table):
+OMP_NUM_THREADS=1 python compare_models.py --data public_eval.json
+
+# Score one model on a single held-out split:
+OMP_NUM_THREADS=1 python eval.py --data public_eval.json --config config/<config file with tunable params>
+```
+
+`OMP_NUM_THREADS=1` avoids a crash on macOS when PyTorch and XGBoost are loaded together.
 
 
 ## Run Tests
